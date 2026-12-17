@@ -86,9 +86,6 @@ func (m model) menuRows(width int) []row {
 		if p.RequiresRoot {
 			mark = " · root"
 		}
-		if p.Builtin != "" {
-			return nil
-		}
 		if !p.Executable {
 			mark += " · noexec"
 		}
