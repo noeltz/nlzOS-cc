@@ -10,6 +10,10 @@ only file it writes is nlzOS's profile override.
 
 ## Install
 
+The nlzOS installer builds and installs a pinned revision for you through
+`08_nlzos_cc.sh`; nothing else is needed on a freshly installed host. To install
+or update it by hand:
+
 ```bash
 ./scripts/install-dev.sh            # builds nlz, installs ~/.local/bin/nlz, and
                                     # syncs ~/.config/nlz/plugins with the
