@@ -21,6 +21,7 @@ type Plugin struct {
 	Prompt       string // label of the argument the TUI asks for before running
 	Interactive  bool   // runs on the terminal, with the TUI suspended
 	Executable   bool
+	Builtin      string // menu action implemented by nlz itself; empty for shell plugins
 }
 
 // DefaultDir is $XDG_CONFIG_HOME/nlz/plugins, falling back to ~/.config.

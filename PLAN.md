@@ -7,8 +7,10 @@ command. Every user-facing string is English.
 ## 1. Goal
 
 A fresh openSUSE Tumbleweed or Slowroll host gets one static binary that lists,
-runs, and streams a user's admin shell scripts. Nothing else: no config format
-beyond script headers, no daemon, no state, no PTY emulation.
+runs, and streams a user's admin shell scripts, plus one built-in screen that
+manages the nlzOS installer profile selection. Nothing else: no config format
+of its own beyond script headers, no daemon, no state, no PTY emulation. The
+only file it writes is nlzOS's profile override.
 
 Scope is Tumbleweed and Slowroll only. Other distributions are not detected,
 not supported, and not worked around.
@@ -17,6 +19,8 @@ not supported, and not worked around.
 
 1. **TUI** (`nlz`, no subcommand) — list of discovered plugins on the left,
    streamed output of the selected plugin on the right, status line at the bottom.
+   A built-in `nlzOS Profiles` entry in category `System` opens the profile screen
+   instead of a shell plugin.
 2. **CLI** — `nlz list`, `nlz run <plugin> [args...]`, `nlz help`.
    Output goes straight to the terminal, the plugin's exit code is the exit code.
 
@@ -137,13 +141,18 @@ the user scrolls up.
 ## 9. Tests
 
 Only what carries logic: header parsing, slug/resolve, runner (output, exit code,
-cancellation). No TUI tests, no golden files, no fixtures beyond temp scripts.
+cancellation), nlzOS config parsing, override validation and round-trip, removal
+planning, and archive extraction (including traversal and symlink refusal). No
+TUI tests, no golden files, no fixtures beyond temp files and a local
+`httptest` server.
 
 ## 10. Out of scope
 
 Mouse support, log export, themes, plugin arguments in the TUI, plugin
-dependencies/ordering metadata, config files, `/etc` discovery, non-openSUSE
-distributions, packaging (an install script is enough).
+dependencies/ordering metadata, a config file of its own, `/etc` discovery,
+editing package lists or creating profiles, pinned installer versions, executing
+host-changing steps without showing the terminal, non-openSUSE distributions,
+packaging (an install script is enough).
 
 ## 11. Verification
 
@@ -168,6 +177,13 @@ Manual, on the author's host:
 * `requires-root` plugin: both the CLI and the TUI prompt themselves and validate
   with `sudo -S -v` (password over a pipe, no terminal handoff, no alt-screen
   teardown), then stream `sudo -n <plugin>`.
+* Profiles: the entry appears under `System`, `enter` downloads the archive and
+  lists only profiles without `detection`, `base` cannot be deselected, `a`
+  writes `~/.config/nlzOS/config.toml` and suspends the TUI for the installer.
+  The installer merges the override over whichever configuration it loads,
+  default or `--config`. Removing
+  packages is offered only after a successful install and never runs
+  unattended.
   A cached sudo timestamp skips the overlay; a wrong password reopens it with
   sudo's first error line. The overlay collects an argument too: a `prompt=`
   plugin asks for its argument before sudo, so the same one-line input serves

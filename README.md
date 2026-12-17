@@ -1,9 +1,12 @@
 # nlzOS-cc
 
-nlzOS ControlCenter: one static Go binary (`nlz`) that lists and runs your openSUSE
-admin shell scripts, in a split-pane terminal UI or straight from the command line.
+nlzOS ControlCenter: one static Go binary (`nlz`) that runs your openSUSE admin
+shell scripts, in a split-pane terminal UI or straight from the command line, and
+manages the nlzOS installer's profile selection.
 
-Built for openSUSE Tumbleweed and Slowroll. No config files, no daemon, no state.
+Built for openSUSE Tumbleweed and Slowroll, as the administrative companion to
+[nlzOS](https://github.com/noeltz/nlzOS). No daemon and no state of its own: the
+only file it writes is nlzOS's profile override.
 
 ## Install
 
@@ -40,6 +43,43 @@ nlz --plugin-dir ./plugins list
 
 Exit codes: the plugin's own exit code is passed through; `nlz` errors exit 1,
 usage errors 2, cancelled runs 130.
+
+## nlzOS profiles
+
+A built-in row at the bottom of the TUI list, `nlzOS Profiles` (category
+`System`), chooses which nlzOS installer profiles this machine keeps. `enter`
+opens it. It is not a shell plugin: it cannot be deleted and does not appear in
+`nlz list`.
+
+Opening the screen downloads the current nlzOS `main` archive, so the profile
+list and the installer that runs come from the same revision. Profiles with
+hardware detection are listed as automatic and cannot be selected by hand;
+`base` is always selected. `space` toggles a profile, `a` applies the selection,
+`esc` returns to the plugin list, and `r` retries after a download error.
+
+Applying saves the selection to `~/.config/nlzOS/config.toml` in the sudo
+caller's home:
+
+```toml
+default_profiles = ["base", "desktop", "cli"]
+```
+
+That is the only key the file may contain. The installer merges it over
+whichever configuration it loads, default or `--config`, because the profile
+selection is a user choice and not part of the configuration file. The
+installer refuses a symlink, a file owned by someone else or writable by the
+group or world, unknown profiles, or a selection that drops `base` or names a detected profile.
+
+After saving, the TUI is suspended and `sudo bash <archive>/install/install.sh`
+runs on the real terminal, so Zypper's proposal and prompts are yours to review.
+Deselecting a profile never removes packages during the install. After a
+successful run the screen lists the installed packages that only the deselected
+profiles requested and runs an interactive `zypper remove` only if you confirm
+it. Removal reads `rpm`; without it the proposal is skipped with a warning.
+
+The screen needs a network connection to nlzOS `main`; without one it reports
+the error and writes nothing. The archive lives in a temporary directory and is
+deleted when the screen closes or `nlz` exits.
 
 ## Plugins
 
@@ -116,7 +156,7 @@ place, and `Chezmoi Status` prints the source directory and the origin URL.
 | `↑`/`↓`, `j`/`k` | move in the plugin list |
 | `pgup`/`pgdn`, `home`/`end` | jump in the plugin list, scroll in the output pane |
 | `/` | filter plugins (`↑`/`↓` pick, `enter` runs, `esc` clears) |
-| `enter` | run the selected plugin |
+| `enter` | run the selected plugin, or open the selected built-in |
 | `ctrl+r` | run the selected plugin as root |
 | `tab` | focus the output pane / back to the list |
 | `esc` | cancel the running plugin, or clear the filter |
@@ -135,8 +175,13 @@ plugin runs.
 main.go                      entry point
 internal/plugin/plugin.go    discovery, header metadata, slug, resolve
 internal/runner/runner.go    process group, line streaming, cancellation
+internal/nlzos/config.go     installer config, profile override, removal plan
+internal/nlzos/snapshot.go   installer archive download and safe extraction
+internal/nlzos/rpm.go        installed-package lookup for removals
 internal/cli/cli.go          routing, list, run, help, sudo wrapping
 internal/ui/ui.go            bubbletea model, panes, keybindings
+internal/ui/builtin.go       built-in menu entries
+internal/ui/profiles.go      nlzOS Profiles screen
 plugins/                     starter plugins (health check, snapper, zypper)
 scripts/install-dev.sh       build + install
 ```
@@ -150,5 +195,7 @@ go test ./...
 go build ./...
 ```
 
-Tests cover metadata parsing, plugin resolution, and the runner (output, exit
-codes, cancellation). Start the TUI with `go run . --plugin-dir ./plugins`.
+Tests cover metadata parsing, plugin resolution, the runner (output, exit
+codes, cancellation), and the nlzOS layer (config parsing, override validation,
+removal planning, archive extraction). Start the TUI with
+`go run . --plugin-dir ./plugins`.

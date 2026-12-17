@@ -86,6 +86,9 @@ func (m model) menuRows(width int) []row {
 		if p.RequiresRoot {
 			mark = " · root"
 		}
+		if p.Builtin != "" {
+			return nil
+		}
 		if !p.Executable {
 			mark += " · noexec"
 		}
@@ -194,6 +197,11 @@ type model struct {
 
 	ran bool
 
+	screen        int
+	prof          profilesState
+	profileSeq    int
+	profileAction profileAction
+
 	status      string
 	statusStyle lipgloss.Style
 	started     time.Time
@@ -201,6 +209,7 @@ type model struct {
 
 // Run starts the TUI and returns once the user quits.
 func Run(plugins []plugin.Plugin, dir string) error {
+	plugins = withBuiltins(plugins)
 	_, err := tea.NewProgram(newModel(plugins, dir), tea.WithAltScreen()).Run()
 	return err
 }
@@ -216,7 +225,7 @@ func newModel(plugins []plugin.Plugin, dir string) model {
 		input:       in,
 		vp:          viewport.New(0, 0),
 		follow:      true,
-		status:      fmt.Sprintf("ready · %d plugins", len(plugins)),
+		status:      "ready · " + plural(len(plugins), "plugin"),
 		statusStyle: hintStyle,
 	}
 	m.applyFilter()
@@ -251,6 +260,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status, m.statusStyle = "sudo: "+firstLine(msg.detail, msg.err), failStyle
 			return m, nil
 		}
+		if m.screen == screenProfiles && m.profileAction != actionNone {
+			cmd := m.runProfileAction(m.profileAction)
+			return m, cmd
+		}
 		p := m.pending
 		if p == nil {
 			return m, nil
@@ -278,6 +291,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		return m.handleKey(msg)
+
+	case snapshotMsg:
+		cmd := m.handleSnapshot(msg)
+		return m, cmd
+
+	case installerMsg:
+		cmd := m.handleInstaller(msg)
+		return m, cmd
+
+	case removalsMsg:
+		cmd := m.handleRemovals(msg)
+		return m, cmd
+
+	case removalMsg:
+		cmd := m.handleRemoval(msg)
+		return m, cmd
 	}
 
 	if m.focus == 1 {
@@ -295,6 +324,9 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.searching {
 		return m.handleFilterKey(msg)
+	}
+	if m.screen == screenProfiles {
+		return m.handleProfilesKey(msg)
 	}
 
 	switch msg.String() {
@@ -331,11 +363,18 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
 		if !m.running {
+			if p, ok := m.selected(); ok && p.Builtin != "" {
+				return m, m.openProfiles()
+			}
 			cmd := m.start(false)
 			return m, cmd
 		}
 	case "ctrl+r":
 		if !m.running {
+			if p, ok := m.selected(); ok && p.Builtin != "" {
+				m.status, m.statusStyle = "nlzOS Profiles runs the installer itself and needs no root here", hintStyle
+				return m, nil
+			}
 			cmd := m.start(true)
 			return m, cmd
 		}
@@ -357,6 +396,10 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // quit stops a running plugin before leaving, so no child stays behind.
 func (m model) quit() (tea.Model, tea.Cmd) {
+	if m.prof.cancel != nil {
+		m.prof.cancel()
+	}
+	m.closeSnapshot()
 	if m.running {
 		m.stop()
 		// Give the runner a moment to terminate the plugin's process group.
@@ -477,8 +520,9 @@ func (m model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.input.Reset()
 		m.modal, m.argMode = false, false
 		if value == "" {
+			m.profileAction = actionNone
 			m.pending = nil
-			m.status, m.statusStyle = "nothing entered, nothing run", hintStyle
+			m.note("nothing entered, nothing run", hintStyle)
 			return m, nil
 		}
 		if arg {
@@ -489,11 +533,12 @@ func (m model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		m.input.Reset()
 		m.modal, m.argMode = false, false
+		m.profileAction = actionNone
 		m.pending = nil
-		m.status, m.statusStyle = "cancelled", hintStyle
+		m.note("cancelled", hintStyle)
 		return m, nil
 	case "ctrl+c":
-		return m, tea.Quit
+		return m.quit()
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
@@ -528,6 +573,9 @@ func sudoCached() bool { return exec.Command(plugin.SudoPath, "-n", "true").Run(
 func (m *model) start(root bool) tea.Cmd {
 	p, ok := m.selected()
 	if !ok {
+		return nil
+	}
+	if p.Builtin != "" {
 		return nil
 	}
 	if !p.Executable {
@@ -782,14 +830,23 @@ func (m model) View() string {
 	title := titleStyle.Render("nlzOS ControlCenter")
 	header := title + "  " + hintStyle.Render(truncate(m.dir, m.w-lipgloss.Width(title)-2))
 
-	left := m.pane(m.menu(listW-2, innerH), 0, listW, innerH)
-	right := m.pane(m.output(outW, innerH), 1, outW, innerH)
-	body := lipgloss.JoinHorizontal(lipgloss.Top, left, right)
+	var body string
+	if m.screen == screenProfiles {
+		body = m.pane(m.profilesBody(m.w-2, innerH), 0, m.w, innerH)
+	} else {
+		left := m.pane(m.menu(listW-2, innerH), 0, listW, innerH)
+		right := m.pane(m.output(outW, innerH), 1, outW, innerH)
+		body = lipgloss.JoinHorizontal(lipgloss.Top, left, right)
+	}
 	if m.modal {
 		body = m.modalBox(lipgloss.Width(body), lipgloss.Height(body))
 	}
 
-	return lipgloss.JoinVertical(lipgloss.Left, header, body, m.footer())
+	footer := m.footer()
+	if m.screen == screenProfiles {
+		footer = m.profilesFooter()
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
 }
 
 // output shows the streaming output, or the banner until the first plugin
@@ -862,14 +919,20 @@ func (m model) footer() string {
 	}
 	// Drop the least important hints first, so a narrow footer keeps the status
 	// and at least the way out.
+	return m.composeFooter(m.status, m.statusStyle, hint)
+}
+
+// composeFooter trims the hint parts until the status and the remaining hints
+// fit the terminal width.
+func (m model) composeFooter(status string, style lipgloss.Style, hint string) string {
 	parts := strings.Split(hint, " · ")
-	for len(parts) > 1 && lipgloss.Width(m.status)+2+lipgloss.Width(strings.Join(parts, " · ")) > m.w {
+	for len(parts) > 1 && lipgloss.Width(status)+2+lipgloss.Width(strings.Join(parts, " · ")) > m.w {
 		parts = parts[:len(parts)-1]
 	}
-	if hint = strings.Join(parts, " · "); lipgloss.Width(m.status)+2+lipgloss.Width(hint) > m.w {
-		return truncate(m.status, m.w)
+	if hint = strings.Join(parts, " · "); lipgloss.Width(status)+2+lipgloss.Width(hint) > m.w {
+		return truncate(status, m.w)
 	}
-	return m.statusStyle.Render(m.status) + "  " + hintStyle.Render(hint)
+	return style.Render(status) + "  " + hintStyle.Render(hint)
 }
 
 func (m model) pane(content string, focus, width, height int) string {
