@@ -10,7 +10,7 @@ only file it writes is nlzOS's profile override.
 
 ## Install
 
-The nlzOS installer builds and installs a pinned revision for you through
+The nlzOS installer builds and installs the current `main` for you through
 `08_nlzos_cc.sh`; nothing else is needed on a freshly installed host. To install
 or update it by hand:
 
