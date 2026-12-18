@@ -1,9 +1,10 @@
-// Package nlzos reads the nlzOS installer configuration and manages the
-// profile override file the installer merges over its bundled config.toml.
+// Package nlzos reads the nlzOS installer's profile description and manages
+// the profile override file the installer merges over its configuration.
 package nlzos
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,56 +17,66 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// Profile is one [profiles.<name>] table of the installer configuration.
+// Profile is one profile of the installer's description.
 type Profile struct {
 	Name      string
 	Packages  []string
 	Detection string // non-empty for hardware-detected profiles; the installer owns the keyword
 }
 
-// Config is the part of the installer configuration nlzOS-cc needs.
+// Config is the part of the installer description nlzOS-cc needs.
 type Config struct {
 	DefaultProfiles []string
 	Profiles        map[string]Profile
 }
 
-type fileConfig struct {
-	DefaultProfiles []string               `toml:"default_profiles"`
-	Profiles        map[string]fileProfile `toml:"profiles"`
+// describeSchema is the description version this binary understands.
+const describeSchema = 1
+
+// describeOutput is the document `install/main.py --describe` prints.
+type describeOutput struct {
+	Schema          int                        `json:"schema"`
+	DefaultProfiles []string                   `json:"default_profiles"`
+	Profiles        map[string]describeProfile `json:"profiles"`
 }
 
-type fileProfile struct {
-	Packages  []string `toml:"packages"`
-	Detection string   `toml:"detection"`
+type describeProfile struct {
+	Packages  []string `json:"packages"`
+	Detection string   `json:"detection"`
 }
 
 type fileOverlay struct {
 	DefaultProfiles []string `toml:"default_profiles"`
 }
 
-// Parse decodes config.toml the way the installer validates it, so a broken
-// upstream configuration is refused here instead of after a zypper dup.
-func Parse(data []byte) (Config, error) {
-	var file fileConfig
-	if err := toml.Unmarshal(data, &file); err != nil {
-		return Config{}, fmt.Errorf("config.toml: %w", err)
+// parseDescribeOutput builds the configuration from the installer's own
+// description. The installer validates its configuration and its detection
+// keywords; this side only checks what it needs to render the screen.
+func parseDescribeOutput(data []byte) (Config, error) {
+	var document describeOutput
+	if err := json.Unmarshal(data, &document); err != nil {
+		return Config{}, fmt.Errorf("install/main.py --describe: %w", err)
 	}
-	if len(file.Profiles) == 0 {
-		return Config{}, errors.New("config.toml: no profiles defined")
+	if document.Schema != describeSchema {
+		return Config{}, fmt.Errorf("install/main.py --describe reports schema %d and this nlz understands schema %d; update nlzOS-cc",
+			document.Schema, describeSchema)
+	}
+	if len(document.Profiles) == 0 {
+		return Config{}, errors.New("install/main.py --describe lists no profiles")
 	}
 
-	cfg := Config{DefaultProfiles: file.DefaultProfiles, Profiles: make(map[string]Profile, len(file.Profiles))}
-	for name, profile := range file.Profiles {
+	cfg := Config{DefaultProfiles: document.DefaultProfiles, Profiles: make(map[string]Profile, len(document.Profiles))}
+	for name, profile := range document.Profiles {
 		if name == "" || strings.ContainsAny(name, " \t\r\n") {
-			return Config{}, fmt.Errorf("config.toml: profile name %q must not be empty or contain whitespace", name)
+			return Config{}, fmt.Errorf("install/main.py --describe: profile name %q must not be empty or contain whitespace", name)
 		}
 		cfg.Profiles[name] = Profile{Name: name, Packages: profile.Packages, Detection: profile.Detection}
 	}
 	if len(cfg.DefaultProfiles) == 0 {
-		return Config{}, errors.New("config.toml: default_profiles must not be empty")
+		return Config{}, errors.New("install/main.py --describe: default_profiles must not be empty")
 	}
 	if err := cfg.validateKnown(cfg.DefaultProfiles); err != nil {
-		return Config{}, fmt.Errorf("config.toml: default_profiles %w", err)
+		return Config{}, fmt.Errorf("install/main.py --describe: default_profiles %w", err)
 	}
 	return cfg, nil
 }

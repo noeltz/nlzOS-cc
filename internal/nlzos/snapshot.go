@@ -2,13 +2,16 @@ package nlzos
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -24,11 +27,21 @@ const (
 	maxFiles   = 5000
 )
 
+// pythonPath is the interpreter the installer's entrypoint runs under.
+const pythonPath = "/usr/bin/python3"
+
+// describeTimeout bounds the description command, which only reads and prints.
+const describeTimeout = 30 * time.Second
+
 // Snapshot is an extracted installer tree in a temporary directory.
 type Snapshot struct {
 	Dir    string
-	Config string // <Dir>/config.toml
 	Script string // <Dir>/install/install.sh
+}
+
+// installMain is the installer entrypoint that describes its profiles.
+func installMain(dir string) string {
+	return filepath.Join(dir, "install", "main.py")
 }
 
 // Close removes the extracted tree.
@@ -66,16 +79,44 @@ func Fetch(ctx context.Context, url string) (*Snapshot, error) {
 
 	snap := &Snapshot{
 		Dir:    dir,
-		Config: filepath.Join(dir, "config.toml"),
 		Script: filepath.Join(dir, "install", "install.sh"),
 	}
-	for _, path := range []string{snap.Config, snap.Script} {
+	for _, path := range []string{installMain(dir), snap.Script} {
 		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 			os.RemoveAll(dir)
-			return nil, fmt.Errorf("the nlzOS archive is missing %s", filepath.Base(path))
+			return nil, fmt.Errorf("the nlzOS archive is missing install/%s", filepath.Base(path))
 		}
 	}
 	return snap, nil
+}
+
+// describe asks the installer which profiles it offers. The command is
+// unprivileged and reads no configuration file, so the answer is exactly the
+// set the installer itself would activate.
+func (s *Snapshot) describe(ctx context.Context) (Config, error) {
+	ctx, cancel := context.WithTimeout(ctx, describeTimeout)
+	defer cancel()
+
+	var stdout, stderr bytes.Buffer
+	command := exec.CommandContext(ctx, pythonPath, "-B", installMain(s.Dir), "--describe")
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		return Config{}, fmt.Errorf("cannot run %s install/main.py --describe: %v%s", pythonPath, err, stderrNote(stderr.String()))
+	}
+	if !json.Valid(stdout.Bytes()) {
+		return Config{}, fmt.Errorf("install/main.py --describe printed no JSON%s", stderrNote(stderr.String()))
+	}
+	return parseDescribeOutput(stdout.Bytes())
+}
+
+// stderrNote appends the first stderr line of a failed description command.
+func stderrNote(output string) string {
+	for _, line := range strings.Split(output, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return ": " + line
+		}
+	}
+	return ""
 }
 
 // extract writes the regular files of a GitHub tarball under dir, dropping the
@@ -150,20 +191,15 @@ func extract(reader io.Reader, dir string) error {
 	return nil
 }
 
-// Load fetches the installer, parses its bundled configuration, and reads the
-// local profile override. A missing or unusable override selects the bundled
+// Load fetches the installer, asks it to describe its profiles, and reads the
+// local profile override. A missing or unusable override selects the installer's
 // defaults and returns a warning, so a stale file cannot lock the screen.
 func Load(ctx context.Context) (*Snapshot, Config, []string, string, error) {
 	snapshot, err := Fetch(ctx, SnapshotURL)
 	if err != nil {
 		return nil, Config{}, nil, "", err
 	}
-	data, err := os.ReadFile(snapshot.Config)
-	if err != nil {
-		snapshot.Close()
-		return nil, Config{}, nil, "", err
-	}
-	config, err := Parse(data)
+	config, err := snapshot.describe(ctx)
 	if err != nil {
 		snapshot.Close()
 		return nil, Config{}, nil, "", err

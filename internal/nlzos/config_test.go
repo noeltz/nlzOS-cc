@@ -7,29 +7,58 @@ import (
 	"testing"
 )
 
-const sampleConfig = `
-script_directory = "scripts"
-default_profiles = ["base", "desktop", "cli"]
-
-[profiles.base]
-packages = ["jq", "rsync"]
-
-[profiles.desktop]
-packages = ["curl", "niri", "zsh"]
-
-[profiles.cli]
-packages = ["curl", "git", "zsh"]
-
-[profiles.development]
-packages = ["git", "ShellCheck"]
-
-[profiles.kvm]
-detection = "kvm"
-packages = ["qemu-guest-agent"]
+// sampleDescribe matches what `install/main.py --describe` prints: schema 1,
+// indent 2, sort_keys=True, trailing newline.
+const sampleDescribe = `{
+  "default_profiles": [
+    "base",
+    "desktop",
+    "cli"
+  ],
+  "profiles": {
+    "base": {
+      "detection": "",
+      "packages": [
+        "jq",
+        "rsync"
+      ]
+    },
+    "cli": {
+      "detection": "",
+      "packages": [
+        "curl",
+        "git",
+        "zsh"
+      ]
+    },
+    "desktop": {
+      "detection": "",
+      "packages": [
+        "curl",
+        "niri",
+        "zsh"
+      ]
+    },
+    "development": {
+      "detection": "",
+      "packages": [
+        "git",
+        "ShellCheck"
+      ]
+    },
+    "kvm": {
+      "detection": "kvm",
+      "packages": [
+        "qemu-guest-agent"
+      ]
+    }
+  },
+  "schema": 1
+}
 `
 
-func TestParse(t *testing.T) {
-	cfg, err := Parse([]byte(sampleConfig))
+func TestParseDescribeOutput(t *testing.T) {
+	cfg, err := parseDescribeOutput([]byte(sampleDescribe))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,18 +79,17 @@ func TestParse(t *testing.T) {
 	}
 }
 
-func TestParseAcceptsUnknownDetection(t *testing.T) {
+func TestParseDescribeOutputAcceptsUnknownDetection(t *testing.T) {
 	// The installer owns the detection keywords. A purely additive upstream
-	// profile must not make the whole configuration unreadable here.
-	cfg, err := Parse([]byte(`
-default_profiles = ["base"]
-
-[profiles.base]
-packages = ["jq"]
-
-[profiles.future]
-detection = "future-keyword"
-packages = ["future-pkg"]
+	// profile must not make the whole description unreadable here.
+	cfg, err := parseDescribeOutput([]byte(`{
+  "default_profiles": ["base"],
+  "profiles": {
+    "base": {"detection": "", "packages": ["jq"]},
+    "future": {"detection": "future-keyword", "packages": ["future-pkg"]}
+  },
+  "schema": 1
+}
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -77,25 +105,68 @@ packages = ["future-pkg"]
 	}
 }
 
-func TestParseRejectsBadDefaults(t *testing.T) {
-	_, err := Parse([]byte(`default_profiles = ["missing"]
-[profiles.base]
-packages = []
-`))
-	if err == nil {
-		t.Fatal("unknown default profile accepted")
+func TestParseDescribeOutputRefuses(t *testing.T) {
+	cases := []struct {
+		name     string
+		document string
+		want     string
+	}{
+		{
+			name:     "future schema",
+			document: `{"schema": 2, "default_profiles": ["base"], "profiles": {"base": {"detection": "", "packages": []}}}`,
+			want:     "schema 2",
+		},
+		{
+			name:     "no schema",
+			document: `{"default_profiles": ["base"], "profiles": {"base": {"detection": "", "packages": []}}}`,
+			want:     "schema 0",
+		},
+		{
+			name:     "garbage",
+			document: "not json\n",
+			want:     "--describe",
+		},
+		{
+			name:     "no profiles",
+			document: `{"schema": 1, "default_profiles": ["base"], "profiles": {}}`,
+			want:     "no profiles",
+		},
+		{
+			name:     "unknown default",
+			document: `{"schema": 1, "default_profiles": ["missing"], "profiles": {"base": {"detection": "", "packages": []}}}`,
+			want:     "unknown profiles: missing",
+		},
+		{
+			name:     "empty defaults",
+			document: `{"schema": 1, "default_profiles": [], "profiles": {"base": {"detection": "", "packages": []}}}`,
+			want:     "default_profiles must not be empty",
+		},
+		{
+			name:     "blank profile name",
+			document: `{"schema": 1, "default_profiles": ["base"], "profiles": {"base": {"detection": "", "packages": []}, "a b": {"detection": "", "packages": []}}}`,
+			want:     "must not be empty or contain whitespace",
+		},
 	}
-	_, err = Parse([]byte(`default_profiles = []
-[profiles.base]
-packages = []
-`))
-	if err == nil {
-		t.Fatal("empty default_profiles accepted")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseDescribeOutput([]byte(tc.document))
+			if err == nil {
+				t.Fatalf("document accepted")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want %q", err, tc.want)
+			}
+		})
+	}
+
+	_, err := parseDescribeOutput([]byte(`{"schema": 2, "default_profiles": ["base"], "profiles": {"base": {"detection": "", "packages": []}}}`))
+	if err == nil || !strings.Contains(err.Error(), "update nlzOS-cc") {
+		t.Errorf("future schema does not suggest updating nlzOS-cc: %v", err)
 	}
 }
 
 func TestRemovalCandidatesKeepsSharedPackages(t *testing.T) {
-	cfg, err := Parse([]byte(sampleConfig))
+	cfg, err := parseDescribeOutput([]byte(sampleDescribe))
 	if err != nil {
 		t.Fatal(err)
 	}

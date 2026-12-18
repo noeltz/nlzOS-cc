@@ -56,10 +56,15 @@ opens it. It is not a shell plugin: it cannot be deleted and does not appear in
 `nlz list`.
 
 Opening the screen downloads the current nlzOS `main` archive, so the profile
-list and the installer that runs come from the same revision. Profiles with
-hardware detection are listed as automatic and cannot be selected by hand;
-`base` is always selected. `space` toggles a profile, `a` applies the selection,
-`esc` returns to the plugin list, and `r` retries after a download error.
+list and the installer that runs come from the same revision. The list is the
+installer's own: `nlz` runs `/usr/bin/python3 -B install/main.py --describe`
+and decodes the JSON it prints (schema 1), so the ControlCenter no longer parses
+`config.toml` and refuses a description it does not understand instead of
+guessing. That makes `/usr/bin/python3` 3.11 or newer, the same interpreter the
+installer requires, a requirement of the screen. Profiles with hardware
+detection are listed as automatic and cannot be selected by hand; `base` is
+always selected. `space` toggles a profile, `a` applies the selection, `esc`
+returns to the plugin list, and `r` retries after a download error.
 
 Applying saves the selection to `~/.config/nlzOS/config.toml` in the sudo
 caller's home:
@@ -179,8 +184,8 @@ plugin runs.
 main.go                      entry point
 internal/plugin/plugin.go    discovery, header metadata, slug, resolve
 internal/runner/runner.go    process group, line streaming, cancellation
-internal/nlzos/config.go     installer config, profile override, removal plan
-internal/nlzos/snapshot.go   installer archive download and safe extraction
+internal/nlzos/config.go     profile description, profile override, removal plan
+internal/nlzos/snapshot.go   installer archive download, extraction, and description
 internal/nlzos/rpm.go        installed-package lookup for removals
 internal/cli/cli.go          routing, list, run, help, sudo wrapping
 internal/ui/ui.go            bubbletea model, panes, keybindings
