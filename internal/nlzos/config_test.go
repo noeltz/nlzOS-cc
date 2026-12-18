@@ -50,6 +50,33 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParseAcceptsUnknownDetection(t *testing.T) {
+	// The installer owns the detection keywords. A purely additive upstream
+	// profile must not make the whole configuration unreadable here.
+	cfg, err := Parse([]byte(`
+default_profiles = ["base"]
+
+[profiles.base]
+packages = ["jq"]
+
+[profiles.future]
+detection = "future-keyword"
+packages = ["future-pkg"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Automatic(); strings.Join(got, ",") != "future" {
+		t.Errorf("automatic = %v", got)
+	}
+	if got := cfg.Selectable(); strings.Join(got, ",") != "base" {
+		t.Errorf("selectable = %v", got)
+	}
+	if err := cfg.ValidateSelection([]string{"base", "future"}); err == nil || !strings.Contains(err.Error(), "automatic") {
+		t.Errorf("automatic profile accepted: %v", err)
+	}
+}
+
 func TestParseRejectsBadDefaults(t *testing.T) {
 	_, err := Parse([]byte(`default_profiles = ["missing"]
 [profiles.base]

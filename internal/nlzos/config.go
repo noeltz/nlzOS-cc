@@ -20,7 +20,7 @@ import (
 type Profile struct {
 	Name      string
 	Packages  []string
-	Detection string // non-empty for hardware-detected profiles
+	Detection string // non-empty for hardware-detected profiles; the installer owns the keyword
 }
 
 // Config is the part of the installer configuration nlzOS-cc needs.
@@ -59,9 +59,6 @@ func Parse(data []byte) (Config, error) {
 		if name == "" || strings.ContainsAny(name, " \t\r\n") {
 			return Config{}, fmt.Errorf("config.toml: profile name %q must not be empty or contain whitespace", name)
 		}
-		if profile.Detection != "" && !keywords[profile.Detection] {
-			return Config{}, fmt.Errorf("config.toml: profile %q has unsupported detection %q", name, profile.Detection)
-		}
 		cfg.Profiles[name] = Profile{Name: name, Packages: profile.Packages, Detection: profile.Detection}
 	}
 	if len(cfg.DefaultProfiles) == 0 {
@@ -71,12 +68,6 @@ func Parse(data []byte) (Config, error) {
 		return Config{}, fmt.Errorf("config.toml: default_profiles %w", err)
 	}
 	return cfg, nil
-}
-
-// keywords mirrors the installer's supported detection identifiers.
-var keywords = map[string]bool{
-	"laptop": true, "fingerprint": true, "virtualbox": true,
-	"vmware": true, "kvm": true, "hyperv": true,
 }
 
 func (c Config) validateKnown(names []string) error {
